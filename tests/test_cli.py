@@ -246,6 +246,21 @@ class TestFeedContent:
         assert "Snippet" in table.output
         assert json.loads(raw.output) == feed
 
+    @pytest.mark.parametrize("detail", [None, []])
+    def test_malformed_answer_keeps_excerpt_and_next_item(self, runner, saved_cookies, detail):
+        answer = {"type": "answer", "id": "123", "excerpt": "Short version"}
+        article = {"type": "article", "title": "Next article"}
+        mc = _make_mock_client(
+            get_feed={"data": [{"target": answer}, {"target": article}]},
+            get_answer=detail,
+        )
+        with patch(_CLIENT_PATCH, return_value=mc):
+            result = runner.invoke(cli, ["feeds", "-c", "0"])
+        assert result.exit_code == 0
+        assert "Invalid answer detail" in result.output
+        assert "Short version" in result.output
+        assert "Next article" in result.output
+
     def test_answer_and_comments_with_blocks(self, runner, saved_cookies):
         mc = _make_mock_client(
             get_feed={"data": [{"target": {"type": "answer", "id": "123"}}]},

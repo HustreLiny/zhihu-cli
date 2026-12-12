@@ -411,6 +411,8 @@ def feeds(limit: int, comment_limit: int):
             if item_type == "answer":
                 try:
                     ans = client.get_answer(item_id)
+                    if not isinstance(ans, dict):
+                        raise DataFetchError("Invalid answer detail")
                     body = ans.get("content") or body
                 except (DataFetchError, LoginError) as exc:
                     print_warning(f"Failed to fetch answer: {escape(str(exc))}")
