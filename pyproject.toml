@@ -1,21 +1,22 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "pyzhihu-cli"
 version = "0.2.4"
-description = "知乎命令行工具 — 在终端搜索问题、查看回答、发布提问、发布想法、发布文章(图文混合，富文本支持)、浏览热榜，支持二维码登录与Cookie登录"
+description = "知乎命令行工具，支持内容浏览、评论、收藏夹、草稿、回答发布、浏览历史和私信"
 readme = "README.md"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 authors = [{ name = "BAIGUANGMEI" }]
+maintainers = [{ name = "HustreLiny" }]
 keywords = ["zhihu", "cli", "知乎"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -32,8 +33,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/BAIGUANGMEI/zhihu-cli"
-Repository = "https://github.com/BAIGUANGMEI/zhihu-cli"
+Homepage = "https://github.com/HustreLiny/zhihu-cli"
+Repository = "https://github.com/HustreLiny/zhihu-cli"
+Changelog = "https://github.com/HustreLiny/zhihu-cli/blob/main/CHANGELOG.md"
 
 [project.scripts]
 zhihu = "zhihu_cli.cli:cli"
@@ -49,7 +51,11 @@ packages = ["zhihu_cli"]
 
 [tool.pytest.ini_options]
 markers = [
+    "integration_dm_write: sends one explicitly approved private message to a specified user",
     "integration: requires valid login session",
+    "integration_write: requires explicit approval; creates and cleans up three temporary comments",
+    "integration_like: requires explicit approval; likes one specified comment and restores it",
+    "integration_workflow_write: requires explicit approval; bounded writes and cleanup on owned fixtures",
 ]
 addopts = "-m 'not integration'"
 

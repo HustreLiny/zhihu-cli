@@ -1,0 +1,17 @@
+zhihu-cli（Python 分发包 pyzhihu-cli）
+https://github.com/HustreLiny/zhihu-cli
+
+原始项目由 BAIGUANGMEI 开发。
+https://github.com/BAIGUANGMEI/zhihu-cli
+
+本项目整合了 TTAWDTT/zhihu-cli-plus 0.8.0。
+https://github.com/TTAWDTT/zhihu-cli-plus
+
+本项目保留原作者署名、Git 提交历史和 Apache License 2.0 许可。
+Plus 维护者修改了认证、HTTP 客户端、命令输出、分页、内容发布和评论互动，
+并增加了内容工作流、私信、回归测试和可选线上测试。Plus 发行历史见 CHANGELOG.md。
+
+签名实现改编自 ANTiqiuSama/zhihu-cli 的 content/utils/zse.py，
+对应修订 8682ccadf2c3d35fd317ca4d6cf507b613fec381，采用 MIT 许可。
+Copyright (c) 2026 Kris. 署名与完整 MIT 许可保留在 zhihu_cli/signing.py。
+https://github.com/ANTiqiuSama/zhihu-cli

@@ -1,332 +1,168 @@
 # zhihu-cli
 
-[![PyPI version](https://img.shields.io/pypi/v/pyzhihu-cli?label=PyPI)](https://pypi.org/project/pyzhihu-cli/)
-[![PyPI - Python Version](https://img.shields.io/pypi/pyversions/pyzhihu-cli)](https://pypi.org/project/pyzhihu-cli/)
-[![PyPI - License](https://img.shields.io/pypi/l/pyzhihu-cli)](https://pypi.org/project/pyzhihu-cli/)
-[![ClawHub](https://img.shields.io/badge/ClawHub-install-E65100)](https://clawhub.ai/BAIGUANGMEI/pyzhihu-cli)
+知乎命令行工具，支持搜索、热榜、内容查询、评论和私信、创作、收藏夹及浏览历史。Python 分发包名为 **`pyzhihu-cli`**，终端命令为 **`zhihu`**，Python 模块为 `zhihu_cli`。
 
-知乎命令行工具 — 在终端搜索问题、查看回答、发布提问、发布想法、发布文章(图文混合，富文本支持)、浏览热榜
-
-## 功能
-
-- **认证** — 二维码扫码登录（终端渲染）或手动粘贴 Cookie 登录（不支持从浏览器自动获取 Cookie）
-- **搜索** — 按关键词搜索问题、回答、文章
-- **热榜** — 查看知乎热榜及热门回答
-- **问题** — 查看问题详情及回答
-- **回答** — 查看回答详情及评论（支持 `--comments` 显示评论，`--limit` 控制数量，默认全部）
-- **发布** — 发布提问、发布想法、发布文章（图文混合，富文本支持）
-- **用户** — 查看用户资料、回答、文章、关注/粉丝
-- **推荐** — 获取首页推荐内容（`feed` 显示列表，`feeds` 显示内容+评论）
-- **话题** — 查看话题详情及热门问题
-- **互动** — 赞同/取消赞同回答，关注/取消关注问题
-- **收藏** — 查看收藏夹列表
-- **通知** — 查看通知消息
-- **JSON 输出** — 所有数据命令支持 `--json`
-- **安全执行** — 全局 `--readonly` / `--read-only` 阻止发布、互动和删除
-- **降低风控/反爬** — 全局统一 Chrome 浏览器指纹（`User-Agent` + `sec-ch-ua` + `sec-ch-ua-platform` 一致，版本号集中管理于 `config.CHROME_VERSION`）；登录与写操作带 CSRF（`_xsrf` / `x-xsrftoken`）。
-
-## 命令一览
-
-| 分类       | 命令                                     | 说明                           |
-|------------|------------------------------------------|--------------------------------|
-| Auth       | login, logout, status, whoami            | 登录、退出、状态检查、查看资料 |
-| Read       | search, hot, question, answers, answer   | 搜索、热榜、问题详情、回答列表、回答详情 |
-| Users      | user, user-answers, user-articles        | 查看资料、回答列表、文章列表   |
-| Social     | followers, following                     | 查看粉丝、关注列表             |
-| Feed       | feed, feeds, topic                      | 推荐 Feed、推荐+评论、话题详情 |
-| Interact   | vote, follow-question                    | 赞同回答、关注问题             |
-| Create     | ask, pin, article                        | 发布提问、发布想法、发布文章（图文混合，富文本支持）     |
-| Delete     | delete-question, delete-pin, delete-article | 删除自己的提问、想法、文章（需确认，可 -y 跳过） |
-| Safety     | --readonly, --read-only                  | 阻止发布、互动和删除，被拦截命令不发起请求 |
-| Other      | collections, notifications               | 收藏夹、通知                   |
-
-> 所有数据命令支持 `--json` 输出。
+当前源码整合了 TTAWDTT/zhihu-cli-plus 0.8.0 的功能。[未发布变更](CHANGELOG.md#未发布)记录整合内容，[项目说明](docs/project-independence.md)和 [NOTICE](NOTICE)记录项目沿革及署名。
 
 ## 安装
 
-需要 Python 3.10+。
+需要 Python 3.10+。安装已发布版本可任选一种方式。
 
 ```bash
-# 推荐：使用 uv
 uv tool install pyzhihu-cli
-
-# 或使用 pipx
 pipx install pyzhihu-cli
-
-# 从源码安装（开发用）
-pip install -e .
 ```
 
-二维码登录使用知乎 API（`/api/v3/account/api/login/qrcode`），**无需安装 Playwright**，仅需本工具依赖的 `requests` 与 `qrcode`。
+使用本仓库当前源码时，在仓库根目录执行 `python -m pip install -e .`。用 `zhihu --version` 查看版本，`zhihu --help` 查看本机的命令清单，`zhihu <子命令> --help` 查看具体参数。
 
-## AI Agent Skill
-
-本项目提供了 AI Agent Skill，可通过 [OpenClaw](https://openclaw.ai) 下载使用：
-
-```
-clawhub install pyzhihu-cli
-```
-
-安装后，AI Agent 可自动获取 zhihu-cli 的完整使用说明、命令参考、项目架构和开发指南。
-
-**扫码登录与 Agent**：执行 `zhihu login --qrcode` 时，二维码会保存为 **`~/.zhihu-cli/login_qrcode.png`**（Windows 为 `%USERPROFILE%\.zhihu-cli\login_qrcode.png`）。Agent 可读取该图片并发送给用户，由用户在知乎 App 中扫码完成登录。
-
-## 使用
-
-### 登录
-
-仅支持两种方式：**二维码扫码** 或 **手动粘贴 Cookie**。
+## 登录
 
 ```bash
-# 二维码扫码登录（推荐）；二维码会保存为 ~/.zhihu-cli/login_qrcode.png，供 AI Agent 发送给用户扫码
 zhihu login --qrcode
-
-# 手动粘贴 Cookie（至少包含 z_c0、_xsrf、d_c0）
 zhihu login --cookie "z_c0=xxx; _xsrf=yyy; d_c0=zzz"
-
-# 检查登录状态
-zhihu status
-
-# 查看个人资料
-zhihu whoami
+zhihu status --json
 zhihu whoami --json
-
-# 退出登录
 zhihu logout
 ```
 
-### 只读模式
+用知乎 App 扫码。二维码会保存到 `~/.zhihu-cli/login_qrcode.png`，Windows 上的目录为 `%USERPROFILE%\.zhihu-cli`。手动 Cookie 登录至少需要 `z_c0`、`_xsrf` 和 `d_c0`。登录态保存在同一目录的 `cookies.json`，请将凭证保留在本机。`status` 检查本地登录态，`whoami` 在线读取当前账号资料，`logout` 清除本地登录态。
 
-在命令前加 `--readonly`（或同义参数 `--read-only`），即可阻止所有发布、互动和删除命令。拦截发生在读取登录态和创建客户端之前，不会向知乎发起请求；登录、状态检查和查询命令仍可使用。
+### AI Agent Skill
 
-```bash
-# 查询命令照常执行
-zhihu --readonly search "Python"
-zhihu --read-only question 12345678
+Agent 可使用仓库中的 [技能说明](skill/SKILL.md)。从 ClawHub 安装已发布的技能可使用 `clawhub install pyzhihu-cli`。Agent 可通过用户指定并已授权的渠道将登录二维码交给用户扫码。
 
-# 以下命令会被拦截，不会发布或删除
-zhihu --readonly pin "不会发布"
-zhihu --readonly delete-pin 12345678 -y
-```
+## 命令一览
 
-### 搜索
+| 用途 | 命令 |
+|---|---|
+| 登录与账号 | `login`、`logout`、`status`、`whoami` |
+| 搜索、热榜、推荐和话题 | `search`、`hot`、`feed`、`feeds`、`topic`、`follow-feed` |
+| 问题、回答、文章和想法 | `question`、`answers`、`answer`、`article-detail`、`pin-detail` |
+| 用户资料和内容 | `user`、`user-answers`、`user-articles`、`user-pins`、`user-questions`、`user-activities`、`user-collections`、`followers`、`following` |
+| 评论查询 | `comments`、`comment-detail`、`replies` |
+| 评论互动 | `comment`、`reply`、`like-comment`、`delete-comment` |
+| 赞同、点赞、关注 | `vote`、`like-article`、`like-pin`、`follow-question`、`follow-user` |
+| 收藏夹 | `collections`、`collection-detail`、`collection-items`、`content-collections`、`create-collection`、`collect`、`delete-collection` |
+| 创作与删除 | `ask`、`pin`、`article`、`publish-answer`、`edit-answer`、`delete-question`、`delete-pin`、`delete-article`、`delete-answer` |
+| 草稿 | `drafts`、`draft-versions`、`draft-detail`、`save-draft` |
+| 通知 | `notifications`、`notification-list`、`notifications-read` |
+| 私信 | `dm-inbox`、`dm-read`、`dm-reply` |
+| 浏览历史 | `history`、`history-add`、`history-touch`、`history-clear` |
 
-```bash
-zhihu search "Python 学习"
-zhihu search "机器学习" --type topic
-zhihu search "张三" --type people
-zhihu search "Python" --json
-```
+## 只读保护与写入预览
 
-### 热榜
-
-```bash
-zhihu hot                          # 全部热榜 + 各3条回答
-zhihu hot -l 10                    # 10 条热榜
-zhihu hot -a 5                     # 每条 5 条回答
-zhihu hot -a 0                     # 仅标题，不带回答
-zhihu hot --json
-```
-
-### 问题
+把全局选项 `--readonly` 或 `--read-only` 放在子命令前。只读模式在加载登录态和建立客户端前拦截远端写入，以及可能将会话标为已读的 `dm-read`。拦截范围包含这些命令的预览。普通查询、登录、状态检查和登出照常可用。
 
 ```bash
-# 查看问题详情
-zhihu question <question_id>
-
-# 包含回答
-zhihu question <question_id> --answers
-
-# 限制回答数量
-zhihu question <question_id> --answers --limit 10
+zhihu --readonly search 'Python' --answers 0 --json
+zhihu --read-only dm-inbox --json
 ```
 
-### 回答
+`comment`、`reply`、`publish-answer` 和 `dm-reply` 默认离线预览。发送时显式加 `--execute`，显式预览可用 `--dry-run`。这两个参数互斥。其余新增写入命令可用 `--dry-run` 离线预览，省略时按命令执行。已有 `ask`、`pin`、`article`、`vote` 和 `follow-question` 等写入命令保留直接执行方式。删除内容、删除收藏夹、清空历史以及批量标记通知已读需要确认，`--yes`（`-y`）可跳过确认。
+
+## 查询与分页
+
+数据命令支持 `--json`。查询保留接口字段及 HTML 正文，失败返回非零退出码，错误和进度写入 stderr。用户资料使用主页路径中的 `url_token`，例如 `https://www.zhihu.com/people/example` 中的 `example`。
 
 ```bash
-# 查看回答详情
-zhihu answer <answer_id>
-
-# 包含评论（默认显示全部）
-zhihu answer <answer_id> --comments
-zhihu answer <answer_id> -c
-
-# 限制评论数量
-zhihu answer <answer_id> -c -l 5
+zhihu search 'Python 学习' --limit 5 --answers 0 --json
+zhihu search '机器学习' --type topic --json
+zhihu hot --limit 10 --answers 0 --json
+zhihu question 12345678 --answers --limit 5 --json
+zhihu answer 12345678 --comments --limit 5 --json
+zhihu user-answers example --sort voteups --all --json
+zhihu article-detail 123456789 --json
+zhihu article-detail 'https://zhuanlan.zhihu.com/p/123456789' --json
+zhihu feed --limit 5 --json
+zhihu feeds --limit 3 --comment-limit 5 --json
+zhihu topic 19550517
+zhihu topic 19550517 --json
+zhihu topic 19550517 --questions --all --json
 ```
 
-### 用户
+- 支持分页的集合可用 `--all` 遍历，并通过 `--max-pages` 限制页数（默认 100）。单独续读时，将上次返回的 `paging.next` 传给 `--next-url`。提供 `--offset` 的命令也可从指定偏移或游标开始。超出页数上限、游标重复或后续请求失败时，命令会报错。
+- `--limit` 通常控制每页数量。单页 `feed` 和 `feeds` 按 `--limit` 截断，`--all` 遍历服务端分页。`feeds` 加载推荐内容和评论，`--comment-limit 0` 隐藏评论，`--all-comments` 遍历每项评论。
+- `question` 用 `--answers` 包含回答，`answer` 用 `--comments` 包含根评论。`answer --comments` 默认分页读取全部根评论（`--limit 0`）。
+- `topic` 的终端输出默认展示热门问题，`--json` 默认查询话题详情。加 `--questions` 会包含话题精选 Feed，其中也可能有回答或文章，再加 `--all` 可遍历分页。
+
+## 评论与私信
 
 ```bash
-# 查看用户资料（使用 URL Token）
-zhihu user <url_token>
+zhihu comments 123456789 --type article --all --json
+zhihu comment-detail 123456 --json
+zhihu replies 123456 --all --json
+zhihu comment 123456789 '评论正文' --type article --json
+zhihu reply 123456789 123457 '回复正文' --type article --dry-run --json
+zhihu like-comment 123457 --undo --dry-run --json
+zhihu delete-comment 123457 --dry-run --json
 
-# 查看用户回答
-zhihu user-answers <url_token>
-zhihu user-answers <url_token> --sort voteups
-
-# 查看用户文章
-zhihu user-articles <url_token>
-
-# 粉丝 / 关注
-zhihu followers <url_token>
-zhihu following <url_token>
+zhihu dm-inbox --limit 20 --json
+zhihu dm-read <对方用户ID> --after-id <消息ID> --json
+zhihu dm-reply <对方用户ID> --file message.txt --dry-run --json
 ```
 
-### 推荐 & 话题
+`comments` 支持 `answer`、`article`、`pin`、`question` 四种内容，并保留接口返回的内嵌回复。用 `replies <根评论ID> --all` 展开子评论。`reply` 同时接收原内容 ID 和实际回复目标的评论 ID，回复子评论时请使用该子评论的 ID。点赞和删除也使用实际评论 ID。`comment` 和 `reply` 可从正文参数或 `--file` 读取 UTF-8 文本，显式使用 `--html` 时按 HTML 提交。服务端返回的审核与可见性字段保留在 JSON 中。
+
+私信用 `dm-inbox` 返回的 `participant.id` 作为对方用户 ID。只有主页 token 时，可用 `zhihu user <url_token> --json` 获取 `id`。打开 `dm-read` 可能将会话标为已读。历史按最新在前返回，`--after-id` 可读取指定消息之前的记录，`--all` 或 `--next-url` 可继续分页。历史 JSON 中 `data` 为消息列表，`conversation` 为参与者信息。`dm-reply` 发送纯文本，正文参数与 `--file` 二选一。
+
+核对预览后，用 `--execute` 发送评论、评论回复或私信。相关写请求只尝试一次，超时或返回不明确时，先读取相应评论或会话核对结果。签名请求按实际发送的正文编码。
+
+## 创作、草稿与互动
 
 ```bash
-# 推荐列表（仅 ID、类型、标题、作者）
-zhihu feed
-zhihu feed --limit 5
+zhihu ask '如何学习 Python？' -d '<p>请详细解释</p>' -t 19550517
+zhihu pin '想法标题' -c '<p>想法正文</p>' -i photo.jpg
+zhihu article '文章标题' '<p>文章正文</p>' -i cover.jpg
+zhihu delete-pin 12345678
 
-# 即使知乎接口返回更大的固定批次，CLI 仍会按 --limit 截断结果
-zhihu feed --limit 1 --json
+zhihu drafts --type article --json
+zhihu draft-versions 123456789 --type article --json
+zhihu draft-detail <草稿ID> --json
+zhihu save-draft 12345678 --file answer.html --html --update --dry-run --json
+zhihu publish-answer 12345678 '回答正文' --dry-run --json
+zhihu edit-answer 123456789 --file answer.html --html --dry-run --json
+zhihu delete-answer 123456789 --dry-run --json
 
-# 推荐 + 回答内容 + 评论
-zhihu feeds
-zhihu feeds -l 3          # 3 条推荐
-zhihu feeds -c 5          # 每条 5 条评论
-zhihu feeds -c 0          # 仅推荐内容，不带评论
-
-# 话题
-zhihu topic <topic_id> --questions
+zhihu vote 123456789 --undo --json
+zhihu follow-question 12345678 --undo --json
+zhihu follow-user example --dry-run --json
+zhihu like-article 123456789 --dry-run --json
+zhihu like-pin 12345678 --undo --dry-run --json
 ```
 
-### 互动
+发布提问、想法、文章时，描述或正文支持 HTML，`-i` 可重复添加图片。`publish-answer` 和回答类型的 `save-draft` 使用问题 ID，`edit-answer` 和 `delete-answer` 使用回答 ID。实际发布回答时加 `--execute`。`save-draft --type article` 使用文章 ID。已有回答草稿用 `--update` 更新，`draft-versions` 可查看保留的历史版本。
+
+## 动态、收藏夹、通知与历史
 
 ```bash
-# 赞同 / 取消赞同
-zhihu vote <answer_id>
-zhihu vote <answer_id> --undo
+zhihu user-pins example --all --json
+zhihu user-questions example --json
+zhihu user-activities example --json
+zhihu user-collections example --json
+zhihu follow-feed --json
 
-# 关注 / 取消关注问题
-zhihu follow-question <question_id>
-zhihu follow-question <question_id> --undo
+zhihu collections --json
+zhihu collection-detail 12345678 --json
+zhihu collection-items 12345678 --all --json
+zhihu content-collections 123456789 --type article --json
+zhihu create-collection '我的收藏夹' --dry-run --json
+zhihu collect 12345678 123456789 --type article --dry-run --json
+zhihu collect 12345678 123456789 --type article --undo --dry-run --json
+zhihu delete-collection 12345678 --dry-run --json
+
+zhihu notifications --json
+zhihu notification-list --category follow --json
+zhihu notifications-read --category default --dry-run --json
+zhihu history --all --max-pages 10 --json
+zhihu history-add 123456789 --type article --dry-run --json
+zhihu history-touch 123456789 --type article --state read --dry-run --json
+zhihu history-clear --dry-run --json
 ```
 
-### 创作
+`user-pins`、`user-questions`、`user-activities`、`user-collections` 可省略用户参数来查询当前账号。新收藏夹默认私有，用 `--public` 显式公开。收藏夹标题最多 20 个 UTF-16 代码单元，描述最多 60 个。使用 `notifications-read` 显式标记通知已读，使用 `history-add`、`history-touch` 或 `history-clear` 显式修改浏览历史。
 
-发布提问、想法、文章时，**描述/正文均支持 HTML 富文本**（如 `<p>`、`<strong>`、`<a>` 等）。
+## 开发与许可
 
-```bash
-# 发布提问
-zhihu ask "如何学习 Python？"
-zhihu ask "什么是机器学习？" -d "请详细解释" -t 19550517 -t 19551275
+开发环境可用 `python -m pip install -e . pytest ruff` 安装。运行 `python -m pytest -q` 执行默认离线测试，`ruff check zhihu_cli tests` 检查代码。仓库中的线上测试需要显式启用。涉及真实账号写入的测试还需要明确批准对应目标和操作。
 
-# 发布想法（标题 + 可选正文，正文可用 HTML）
-zhihu pin "今天天气真好！"
-zhihu pin "标题" -c "想法正文内容"
-
-# 发布文章
-zhihu article "文章标题" "文章内容"
-zhihu article "标题" "内容" -t 19550517
-
-# 带图片发布（-i 可重复使用以添加多张图片）
-zhihu ask "求推荐" -d "详情" -i photo.jpg
-zhihu pin "标题" -c "正文" -i image1.jpg -i image2.jpg
-zhihu article "标题" "内容" -i cover.jpg
-
-# 删除自己发布的内容（会提示确认，加 -y 跳过确认）
-zhihu delete-question <问题ID>
-zhihu delete-pin <想法ID>
-zhihu delete-article <文章ID>
-zhihu delete-question 12345678 -y
-```
-
-### 其他
-
-```bash
-zhihu collections
-zhihu notifications
-zhihu --version
-zhihu -v search "Python"   # 调试日志
-zhihu --help
-```
-
-## 后续开发
-
-- [ ] 发布回答
-- [ ] 发布评论
-- [ ] 发布视频
-
-
-## 架构
-
-```
-CLI (click) → ZhihuClient (requests)
-                  ↓ API 请求
-              Zhihu V4 API → JSON 响应
-
-zhihu_cli/
-├── config.py      # 集中配置：路径、URL、统一 UA/Chrome 版本
-├── auth.py        # Cookie 管理、QR 码登录、scan_info 轮询
-├── client.py      # ZhihuClient — 所有 API 调用封装
-├── display.py     # Rich 终端输出
-└── commands/      # Click 子命令
-```
-
-使用 `requests` 库通过知乎 V4 API 获取数据。登录认证通过二维码扫描或手动提供 Cookie 完成。
-
-## 工作原理
-
-1. **认证** — 通过 `zhihu login --qrcode`（二维码扫码）或 `zhihu login --cookie "z_c0=...; _xsrf=...; d_c0=..."`（手动粘贴 Cookie）完成登录，登录态保存于 `~/.zhihu-cli/cookies.json`。
-2. **登录态校验** — 登录后通过 `/api/v4/me` 接口验证会话有效性。
-3. **数据获取** — 使用 requests 通过知乎 V4 API 获取结构化 JSON 数据。
-4. **CLI 展示** — 使用 Rich 库渲染美观的终端表格输出。
-
-## 注意事项
-
-- Cookie 存储在 `~/.zhihu-cli/cookies.json`，权限 `0600`
-- 需要检查或浏览时可使用全局 `--readonly` / `--read-only`，避免误触发布、互动或删除
-- `zhihu status` 只检查本地已保存的 cookie，不发起网络请求
-- `zhihu login --cookie` 要求 Cookie 至少包含 `z_c0`、`_xsrf`、`d_c0`
-- 用户查询使用 URL Token（即知乎个人主页的路径部分，如 `zhihu.com/people/xxx` 中的 `xxx`）
-- 二维码登录使用知乎官方 API，无需安装 Playwright
-- 浏览器指纹版本号集中管理于 `config.py` 的 `CHROME_VERSION`，修改一处即可全局生效
-
-## 网络安全设计
-
-本工具在设计与实现上遵循以下安全原则，以降低凭证与隐私风险：
-
-- **凭证仅存本地**  
-  登录态（Cookie）仅写入用户本机 `~/.zhihu-cli/cookies.json`，文件权限为 `0600`（仅当前用户可读写）。程序不会将 Cookie 或任何登录凭证上传至本工具维护方或第三方服务。
-
-- **全程 HTTPS**  
-  所有与知乎的通信均使用 HTTPS，请求仅发往知乎官方域名（如 `www.zhihu.com`、`api.zhihu.com`），避免凭证或内容在网络上明文传输。
-
-- **无密码落地**  
-  支持两种登录方式：二维码扫码（调用知乎官方登录 API，由用户在手机端完成授权）和手动粘贴 Cookie。本工具不收集、不存储账号密码。
-
-- **最小权限与最小请求**  
-  仅请求完成当前命令所需的知乎 API，不额外拉取或上报用户数据；Cookie 仅用于向知乎证明身份，不用于其他用途。
-
-- **可审计与可复现**  
-  项目开源，依赖列表在 `pyproject.toml` 中声明，无混淆或闭源运行时；用户可自行审查代码与依赖，或在隔离环境中安装运行。
-
-建议仅在可信环境中使用本工具，并妥善保管本地 Cookie 文件；通过 `zhihu logout` 可清除本地保存的登录态。
-
-## 发布到 PyPI
-
-发布前请确认 `pyproject.toml` 中 `version` 已更新（每次发布需递增）。
-
-```bash
-# 1. 安装构建与上传工具
-pip install build twine
-
-# 2. 在项目根目录构建（生成 dist/ 下的 wheel 与 sdist）
-python -m build
-
-# 3. 检查打包内容（可选）
-twine check dist/*
-
-# 4. 上传到 PyPI（需已配置 PyPI 账号或 token）
-twine upload dist/*
-```
-
-- 首次上传需在 [PyPI](https://pypi.org) 注册并配置 API Token；使用 token 时用户名填 `__token__`，密码填 token 值。
-- 若使用 TestPyPI 测试：`twine upload --repository testpypi dist/*`
-
-## License
-
-Apache License 2.0
+项目采用 [Apache-2.0](LICENSE) 许可。签名参考代码的 MIT 署名与完整许可位于 [zhihu_cli/signing.py](zhihu_cli/signing.py)。详见 [NOTICE](NOTICE)。

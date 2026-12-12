@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
+from zhihu_cli import __version__
 from zhihu_cli.cli import cli
 from zhihu_cli.exceptions import DataFetchError
 
@@ -43,8 +44,6 @@ class TestCliGroup:
         assert "search" in result.output
 
     def test_version(self, runner):
-        from zhihu_cli import __version__
-
         result = runner.invoke(cli, ["--version"])
         assert result.exit_code == 0
         assert __version__ in result.output
@@ -52,13 +51,26 @@ class TestCliGroup:
     def test_all_commands_registered(self, runner):
         result = runner.invoke(cli, ["--help"])
         expected = [
-            "login", "logout", "status", "whoami",
-            "search", "hot", "question", "answer", "answers",
-            "feed", "topic",
-            "user", "user-answers", "user-articles",
-            "followers", "following",
-            "vote", "follow-question",
-            "collections", "notifications",
+            "login",
+            "logout",
+            "status",
+            "whoami",
+            "search",
+            "hot",
+            "question",
+            "answer",
+            "answers",
+            "feed",
+            "topic",
+            "user",
+            "user-answers",
+            "user-articles",
+            "followers",
+            "following",
+            "vote",
+            "follow-question",
+            "collections",
+            "notifications",
         ]
         for cmd in expected:
             assert cmd in result.output, f"Command '{cmd}' not found in help output"
@@ -159,7 +171,7 @@ class TestSearchCommand:
             assert result.exit_code == 0
             assert "Python" in result.output
 
-    def test_search_keeps_flat_and_nested_results_but_skips_empty_cards(self, runner, saved_cookies):
+    def test_search_keeps_flat_and_nested_results_skipping_empty_cards(self, runner, saved_cookies):
         data = [
             {"type": "ai_zhida", "object": {}},
             {"type": "topic", "id": "123", "name": "Flat topic"},
@@ -171,7 +183,7 @@ class TestSearchCommand:
         assert result.exit_code == 0
         assert "Flat topic" in result.output
         assert "Nested topic" in result.output
-        assert "ID: —" not in result.output
+        assert result.output.count("ID: ") == 2
 
     def test_search_json(self, runner, saved_cookies, mock_search_result):
         mc = _make_mock_client(search=mock_search_result)
@@ -197,14 +209,14 @@ class TestSearchCommand:
 
 class TestHotCommand:
     def test_hot_displays_table(self, runner, saved_cookies, mock_hot_list):
-        mc = _make_mock_client(get_hot_list=mock_hot_list)
+        mc = _make_mock_client(get_hot_list=mock_hot_list, get_question_answers={"data": []})
         with patch(_CLIENT_PATCH, return_value=mc):
             result = runner.invoke(cli, ["hot", "--limit", "2"])
             assert result.exit_code == 0
             assert "Hot question 1" in result.output
 
     def test_hot_json(self, runner, saved_cookies, mock_hot_list):
-        mc = _make_mock_client(get_hot_list=mock_hot_list)
+        mc = _make_mock_client(get_hot_list=mock_hot_list, get_question_answers={"data": []})
         with patch(_CLIENT_PATCH, return_value=mc):
             result = runner.invoke(cli, ["hot", "--json"])
             assert result.exit_code == 0
@@ -265,7 +277,7 @@ class TestFeedContent:
         mc = _make_mock_client(
             get_feed={"data": [{"target": {"type": "answer", "id": "123"}}]},
             get_answer={"content": ["<p>Full answer</p>"]},
-            get_answer_comments={"data": [{"content": [{"text": "Comment"}]}]},
+            get_comments={"data": [{"content": [{"text": "Comment"}]}]},
         )
         with patch(_CLIENT_PATCH, return_value=mc):
             result = runner.invoke(cli, ["feeds"])
@@ -459,7 +471,7 @@ class TestAskCommand:
         mc = _make_mock_client(create_question={})
         with patch(_CLIENT_PATCH, return_value=mc):
             result = runner.invoke(cli, ["ask", "Q"])
-            assert result.exit_code == 0
+            assert result.exit_code == 1
             assert "may have been created" in result.output
 
     def test_ask_error(self, runner, saved_cookies):
@@ -482,7 +494,7 @@ class TestPinCommand:
         mc = _make_mock_client(create_pin={})
         with patch(_CLIENT_PATCH, return_value=mc):
             result = runner.invoke(cli, ["pin", "Text"])
-            assert result.exit_code == 0
+            assert result.exit_code == 1
             assert "may have been created" in result.output
 
     def test_pin_error(self, runner, saved_cookies):
@@ -505,15 +517,13 @@ class TestArticleCommand:
         mc = _make_mock_client(create_article={})
         with patch(_CLIENT_PATCH, return_value=mc):
             result = runner.invoke(cli, ["article", "Title", "Body"])
-            assert result.exit_code == 0
+            assert result.exit_code == 1
             assert "may have been published" in result.output
 
     def test_article_with_topics(self, runner, saved_cookies):
         mc = _make_mock_client(create_article={"id": "art456"})
         with patch(_CLIENT_PATCH, return_value=mc):
-            result = runner.invoke(
-                cli, ["article", "T", "B", "-t", "100", "-t", "200"]
-            )
+            result = runner.invoke(cli, ["article", "T", "B", "-t", "100", "-t", "200"])
             assert result.exit_code == 0
             assert "art456" in result.output
 

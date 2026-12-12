@@ -13,15 +13,11 @@ class TestSignUrl:
             "https://www.zhihu.com/api/v4/questions/2113577648928707541",
             DC0,
         )
-        assert sig == (
-            "2.0_DautwuhlkdMnXQ2xFiyuL7CzvHJJuWof+AJ9kq2UAfFrBQLiZmZeyAdmtWmjt8Ul"
-        )
+        assert sig == ("2.0_DautwuhlkdMnXQ2xFiyuL7CzvHJJuWof+AJ9kq2UAfFrBQLiZmZeyAdmtWmjt8Ul")
 
     def test_known_topic_vector(self):
         sig = sign_url("https://www.zhihu.com/api/v4/topics/19550828", DC0)
-        assert sig == (
-            "2.0_LVTGXuuCzgR7LSlZsvPsZAzp81T1XahDK04w0jrbLNDMG5+Kcq+XtQP=6MZpCFuy"
-        )
+        assert sig == ("2.0_LVTGXuuCzgR7LSlZsvPsZAzp81T1XahDK04w0jrbLNDMG5+Kcq+XtQP=6MZpCFuy")
 
     def test_prefix(self):
         sig = sign_url("https://www.zhihu.com/api/v4/me", DC0)

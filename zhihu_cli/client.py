@@ -12,31 +12,39 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from PIL import Image
 
+from .comment_requests import build_comment_request, numeric_id
 from .config import (
     DEFAULT_TIMEOUT,
-    get_browser_headers,
     ZHIHU_API_V4,
+    ZHIHU_API_VERSION,
     ZHIHU_CONTENT_DRAFTS_URL,
     ZHIHU_CONTENT_PUBLISH_URL,
     ZHIHU_IMAGE_API,
     ZHIHU_OSS_UPLOAD_URL,
     ZHIHU_ZHUANLAN_API,
+    get_browser_headers,
 )
+from .display import strip_html, to_html
 from .exceptions import DataFetchError, LoginError
+from .messaging import MessagingClientMixin
 from .sign import ZSE93, sign_url
+from .signing import sign_get_headers, sign_request_headers
+from .workflow_client import WorkflowClientMixin
 
 logger = logging.getLogger(__name__)
 
 
-class ZhihuClient:
+class ZhihuClient(MessagingClientMixin, WorkflowClientMixin):
     """Requests-based Zhihu API client.
 
     Uses cookie authentication to access Zhihu's V4 API.
@@ -45,6 +53,7 @@ class ZhihuClient:
     def __init__(self, cookie_dict: dict):
         self._session = requests.Session()
         self._session.headers.update(get_browser_headers())
+        self._session.headers.update({"x-api-version": ZHIHU_API_VERSION, "x-app-za": "OS=Web"})
         for name, value in cookie_dict.items():
             self._session.cookies.set(name, value, domain=".zhihu.com")
         # CSRF token required by write APIs
@@ -64,36 +73,75 @@ class ZhihuClient:
         self._session.close()
         logger.info("Session closed.")
 
-    def _get(self, url: str, params: dict | None = None, *, signed: bool = False) -> Any:
-        """Sign known endpoints up front. Other reads can request signing once."""
-        while True:
-            headers = self._signature_headers(url, params) if signed else None
+    def _get_response(self, url: str, params: dict | None, *, signer=None):
+        """Bound transient retries; recompute a signed request after cookie updates."""
+        for attempt in range(3):
+            headers = signer(url, params) if signer else {}
             try:
                 resp = self._session.get(
-                    url, params=params, headers=headers, timeout=DEFAULT_TIMEOUT,
+                    url,
+                    params=params,
+                    headers=headers,
+                    timeout=DEFAULT_TIMEOUT,
+                    allow_redirects=False,
                 )
             except requests.RequestException as e:
-                raise DataFetchError(f"Request failed: {e}") from e
-
-            if resp.status_code != 403:
-                break
-            code = self._forbidden_code(resp)
-            if code == "10003" and not signed:
-                signed = True
+                if attempt == 2:
+                    raise DataFetchError(f"Request failed: {e}") from e
+                time.sleep(0.5 * 2**attempt)
                 continue
+            if resp.status_code not in (429, 500, 502, 503, 504) or attempt == 2:
+                break
+            try:
+                delay = min(max(float(resp.headers.get("Retry-After", "")), 0), 5)
+            except (TypeError, ValueError):
+                delay = 0.5 * 2**attempt
+            time.sleep(delay)
+
+        return resp
+
+    @staticmethod
+    def _api_error(response) -> dict:
+        try:
+            error = response.json().get("error", {})
+        except (ValueError, AttributeError):
+            return {}
+        return error if isinstance(error, dict) else {}
+
+    @classmethod
+    def _forbidden_code(cls, response) -> str | None:
+        error = cls._api_error(response)
+        if error.get("code") is not None:
+            return str(error["code"])
+        if "请求参数异常" in str(error.get("message", "")):
+            return "10003"
+        return None
+
+    def _get(self, url: str, params: dict | None = None, *, signed: bool = False) -> Any:
+        """Sign question and topic reads up front. Negotiate once on other endpoints."""
+        resp = self._get_response(url, params, signer=self._signature_headers if signed else None)
+        if (
+            not signed
+            and resp.status_code == 403
+            and self._forbidden_code(resp) == "10003"
+            and self._get_signing_headers(url, params)
+        ):
+            resp = self._get_response(url, params, signer=self._get_signing_headers)
+
+        if resp.status_code == 401:
+            raise LoginError("Session expired or not logged in", status_code=401)
+        if resp.status_code == 403:
+            code = self._forbidden_code(resp)
             if code == "10003":
                 raise DataFetchError(
-                    "Zhihu rejected the signed request (403, code 10003). "
+                    "Zhihu rejected the client request parameters (403, code 10003). "
                     "Check for a CLI update."
                 )
             if code == "40362":
                 raise DataFetchError(
                     "Zhihu temporarily restricted access (403, code 40362). Try again later."
                 )
-            raise LoginError("Access denied (HTTP 403)")
-
-        if resp.status_code == 401:
-            raise LoginError("Session expired or not logged in")
+            raise LoginError("Access denied (HTTP 403)", status_code=403)
         if resp.status_code != 200:
             raise DataFetchError(
                 f"API request failed with status {resp.status_code}: {resp.text[:200]}"
@@ -104,29 +152,79 @@ class ZhihuClient:
         except ValueError as e:
             raise DataFetchError(f"Invalid JSON response: {e}") from e
 
-    @staticmethod
-    def _forbidden_code(resp: requests.Response) -> str | None:
-        """Recognize API errors without treating every 403 as an expired session."""
-        try:
-            payload = resp.json()
-        except ValueError:
-            return None
-        error = payload.get("error") if isinstance(payload, dict) else None
-        if not isinstance(error, dict):
-            return None
-        if error.get("code") is not None:
-            return str(error["code"])
-        if "请求参数异常" in str(error.get("message", "")):
-            return "10003"
-        return None
+    def _signature_headers(self, url: str, params: dict | None = None) -> dict[str, str]:
+        """Keep the base CLI's wire format for question and topic detail reads."""
+        return self._get_signing_headers(url, params, detail=True)
 
-    def _signature_headers(
-        self, url: str, params: dict | None = None
+    def _get_signing_headers(
+        self, url: str, params: dict | None, *, detail=False
     ) -> dict[str, str]:
-        """Build x-zse-93 / x-zse-96 headers for a GET request."""
-        full_url = requests.Request("GET", url, params=params).prepare().url or url
-        d_c0 = self._session.cookies.get("d_c0") or ""
-        return {"x-zse-93": ZSE93, "x-zse-96": sign_url(full_url, d_c0)}
+        """Bind signatures to the encoded URL and cookie that requests will send."""
+        prepared = self._session.prepare_request(requests.Request("GET", url, params=params))
+        parsed = urlsplit(prepared.url)
+        if parsed.scheme != "https" or not (
+            (
+                parsed.hostname == "www.zhihu.com"
+                and parsed.path.startswith(("/api/v3/", "/api/v4/"))
+            )
+            or (parsed.hostname == "zhuanlan.zhihu.com" and parsed.path.startswith("/api/"))
+            or (
+                parsed.hostname == "api.zhihu.com"
+                and parsed.path
+                in ("/unify-consumption/read_history", "/api/v4/unify-consumption/read_history")
+            )
+        ):
+            return {}
+        for fragment in prepared.headers.get("Cookie", "").split(";"):
+            name, _, value = fragment.strip().partition("=")
+            if name == "d_c0" and value:
+                if detail:
+                    return {"x-zse-93": ZSE93, "x-zse-96": sign_url(prepared.url, value)}
+                return sign_get_headers(prepared.path_url, value)
+        return {}
+
+    def get_next_page(self, url: str) -> dict:
+        """Resume an API cursor without sending credentials to another host."""
+        url = urljoin("https://www.zhihu.com", url)
+        parsed = urlsplit(url)
+        # Conversation reads can mark a thread as read and require participant checks.
+        if parsed.path.rstrip("/") == "/api/v4/chat":
+            raise DataFetchError("Use dm-read for private message cursors")
+        # These legacy list APIs return HTTP cursors even for HTTPS requests.
+        # Upgrade only their known read paths; never transmit a Cookie over HTTP.
+        if (
+            parsed.scheme == "http"
+            and parsed.hostname == "www.zhihu.com"
+            and re.fullmatch(
+                r"/api/v4/members/[A-Za-z0-9_-]+/(pins|questions|favlists)", parsed.path
+            )
+        ):
+            parsed = parsed._replace(scheme="https")
+            url = parsed.geturl()
+        try:
+            valid_port = parsed.port in (None, 443)
+        except ValueError:
+            valid_port = False
+        if (
+            parsed.scheme != "https"
+            or not (
+                (
+                    parsed.hostname == "www.zhihu.com"
+                    and parsed.path.startswith(("/api/v3/", "/api/v4/"))
+                )
+                or (
+                    parsed.hostname == "api.zhihu.com"
+                    and parsed.path
+                    in ("/unify-consumption/read_history", "/api/v4/unify-consumption/read_history")
+                )
+            )
+            or parsed.username
+            or parsed.password
+            or not valid_port
+            or parsed.fragment
+        ):
+            raise DataFetchError("Invalid pagination URL: expected a Zhihu HTTPS API URL")
+        return self._get(url)
 
     # ===== Self Info =====
 
@@ -140,8 +238,9 @@ class ZhihuClient:
 
     # ===== Search =====
 
-    def search(self, keyword: str, search_type: str = "general",
-               offset: int = 0, limit: int = 20) -> dict:
+    def search(
+        self, keyword: str, search_type: str = "general", offset: int = 0, limit: int = 20
+    ) -> dict:
         """Search Zhihu content.
 
         Args:
@@ -190,7 +289,7 @@ class ZhihuClient:
         url = f"{ZHIHU_API_V4}/questions/{question_id}"
         params = {
             "include": (
-                "data[*].author,answer_count,follower_count,"
+                "author,answer_count,follower_count,"
                 "visit_count,comment_count,created_time,"
                 "updated_time,detail,topics"
             ),
@@ -199,9 +298,9 @@ class ZhihuClient:
 
     # ===== Question Answers =====
 
-    def get_question_answers(self, question_id: str,
-                             offset: int = 0, limit: int = 20,
-                             sort_by: str = "default") -> dict:
+    def get_question_answers(
+        self, question_id: str, offset: int = 0, limit: int = 20, sort_by: str = "default"
+    ) -> dict:
         """Get answers for a question.
 
         Args:
@@ -213,8 +312,7 @@ class ZhihuClient:
         url = f"{ZHIHU_API_V4}/questions/{question_id}/answers"
         params = {
             "include": (
-                "data[*].content,voteup_count,comment_count,"
-                "created_time,updated_time,author"
+                "data[*].content,voteup_count,comment_count,created_time,updated_time,author"
             ),
             "offset": offset,
             "limit": limit,
@@ -229,8 +327,7 @@ class ZhihuClient:
         url = f"{ZHIHU_API_V4}/answers/{answer_id}"
         params = {
             "include": (
-                "content,voteup_count,comment_count,"
-                "created_time,updated_time,author,question"
+                "content,voteup_count,comment_count,created_time,updated_time,author,question"
             ),
         }
         return self._get(url, params=params)
@@ -241,7 +338,7 @@ class ZhihuClient:
         """Get user profile by url_token.
 
         Args:
-            url_token: The user's URL token (e.g., 'excited-vibe' from zhihu.com/people/excited-vibe).
+            url_token: The profile URL token (zhihu.com/people/<url_token>).
         """
         url = f"{ZHIHU_API_V4}/members/{url_token}"
         params = {
@@ -257,9 +354,9 @@ class ZhihuClient:
 
     # ===== User Answers =====
 
-    def get_user_answers(self, url_token: str,
-                         offset: int = 0, limit: int = 20,
-                         sort_by: str = "created") -> dict:
+    def get_user_answers(
+        self, url_token: str, offset: int = 0, limit: int = 20, sort_by: str = "created"
+    ) -> dict:
         """Get a user's answers.
 
         Args:
@@ -270,10 +367,7 @@ class ZhihuClient:
         """
         url = f"{ZHIHU_API_V4}/members/{url_token}/answers"
         params = {
-            "include": (
-                "data[*].content,voteup_count,comment_count,"
-                "created_time,question"
-            ),
+            "include": ("data[*].content,voteup_count,comment_count,created_time,question"),
             "offset": offset,
             "limit": limit,
             "sort_by": sort_by,
@@ -282,9 +376,9 @@ class ZhihuClient:
 
     # ===== User Articles =====
 
-    def get_user_articles(self, url_token: str,
-                          offset: int = 0, limit: int = 20,
-                          sort_by: str = "created") -> dict:
+    def get_user_articles(
+        self, url_token: str, offset: int = 0, limit: int = 20, sort_by: str = "created"
+    ) -> dict:
         """Get a user's articles (涓撴爮鏂囩珷).
 
         Args:
@@ -295,10 +389,7 @@ class ZhihuClient:
         """
         url = f"{ZHIHU_API_V4}/members/{url_token}/articles"
         params = {
-            "include": (
-                "data[*].content,voteup_count,comment_count,"
-                "created_time,updated_time"
-            ),
+            "include": ("data[*].content,voteup_count,comment_count,created_time,updated_time"),
             "offset": offset,
             "limit": limit,
             "sort_by": sort_by,
@@ -307,8 +398,7 @@ class ZhihuClient:
 
     # ===== Followers / Following =====
 
-    def get_followers(self, url_token: str,
-                      offset: int = 0, limit: int = 20) -> dict:
+    def get_followers(self, url_token: str, offset: int = 0, limit: int = 20) -> dict:
         """Get a user's followers."""
         url = f"{ZHIHU_API_V4}/members/{url_token}/followers"
         params = {
@@ -318,8 +408,7 @@ class ZhihuClient:
         }
         return self._get(url, params=params)
 
-    def get_following(self, url_token: str,
-                      offset: int = 0, limit: int = 20) -> dict:
+    def get_following(self, url_token: str, offset: int = 0, limit: int = 20) -> dict:
         """Get a user's following."""
         url = f"{ZHIHU_API_V4}/members/{url_token}/followees"
         params = {
@@ -331,11 +420,11 @@ class ZhihuClient:
 
     # ===== Feed =====
 
-    def get_feed(self, limit: int = 20) -> dict:
+    def get_feed(self, limit: int = 20, page_number: int = 1) -> dict:
         """Get recommended feed from homepage."""
         url = "https://www.zhihu.com/api/v3/feed/topstory/recommend"
         params = {
-            "page_number": 1,
+            "page_number": page_number,
             "limit": limit,
             "action": "down",
         }
@@ -351,8 +440,7 @@ class ZhihuClient:
         url = f"{ZHIHU_API_V4}/topics/{topic_id}"
         return self._get(url, signed=True)
 
-    def get_topic_hot_questions(self, topic_id: str,
-                                offset: int = 0, limit: int = 10) -> dict:
+    def get_topic_hot_questions(self, topic_id: str, offset: int = 0, limit: int = 10) -> dict:
         """Get hot questions under a topic."""
         url = f"{ZHIHU_API_V4}/topics/{topic_id}/feeds/essence"
         params = {"offset": offset, "limit": limit}
@@ -360,9 +448,9 @@ class ZhihuClient:
 
     # ===== Comments =====
 
-    def get_answer_comments(self, answer_id: str,
-                            offset: int = 0, limit: int = 20,
-                            order: str = "normal") -> dict:
+    def get_answer_comments(
+        self, answer_id: str, offset: int = 0, limit: int = 20, order: str = "normal"
+    ) -> dict:
         """Get comments on an answer.
 
         Args:
@@ -379,6 +467,193 @@ class ZhihuClient:
             "status": "open",
         }
         return self._get(url, params=params)
+
+    def get_comments(
+        self,
+        resource_id: str,
+        resource_type: str = "answer",
+        offset: str | int = 0,
+        limit: int = 20,
+        order: str = "normal",
+    ) -> dict:
+        """Read comments for an answer, article, pin, or question."""
+        resources = {
+            "answer": "answers",
+            "article": "articles",
+            "pin": "pins",
+            "question": "questions",
+        }
+        if resource_type not in resources:
+            raise DataFetchError("Unsupported comment resource type")
+        if resource_type == "answer":
+            return self.get_answer_comments(resource_id, offset=offset, limit=limit, order=order)
+        if order not in ("normal", "reverse"):
+            raise DataFetchError("Unsupported comment sort order")
+        return self._get(
+            f"{ZHIHU_API_V4}/comment_v5/{resources[resource_type]}/{resource_id}/root_comment",
+            params={
+                # V5 root comments use an empty initial cursor. Literal "0"
+                # can return an empty, non-terminal page even with comments.
+                "offset": "" if offset in (0, "0") else offset,
+                "limit": limit,
+                "order_by": "score" if order == "normal" else "ts",
+            },
+        )
+
+    def get_article(self, article_id: str) -> dict:
+        return self._get(f"{ZHIHU_ZHUANLAN_API}/articles/{article_id}")
+
+    def get_pin(self, pin_id: str) -> dict:
+        return self._get(f"{ZHIHU_API_V4}/pins/{pin_id}")
+
+    def get_comment(self, comment_id: str) -> dict:
+        """Read a V5 comment, retaining its root and direct reply target IDs."""
+        comment_id = numeric_id(comment_id, "Comment ID")
+        result = self._get(f"{ZHIHU_API_V4}/comment_v5/comment/{comment_id}")
+        if not isinstance(result, dict) or str(result.get("id")) != comment_id:
+            raise DataFetchError("Comment detail response has a missing or mismatched ID")
+        return result
+
+    def get_comment_replies(self, comment_id: str, offset: str | int = 0, limit: int = 20) -> dict:
+        """Read the reply conversation beneath a root comment."""
+        comment_id = numeric_id(comment_id, "Root comment ID")
+        return self._get(
+            f"{ZHIHU_API_V4}/comment_v5/comment/{comment_id}/child_comment",
+            params={"offset": offset, "limit": limit},
+        )
+
+    def _comment_write_once(self, method: str, url: str, payload: dict | None = None):
+        """Sign the exact UTF-8 body and send once. Never retry a social write."""
+        body = (
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+                "utf-8"
+            )
+            if payload is not None
+            else None
+        )
+        headers = {"Origin": "https://www.zhihu.com"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        prepared = self._session.prepare_request(
+            requests.Request(method, url, data=body, headers=headers)
+        )
+        cookies = {}
+        for fragment in prepared.headers.get("Cookie", "").split(";"):
+            name, separator, value = fragment.strip().partition("=")
+            if separator:
+                cookies[name] = value
+        if not all(cookies.get(key) for key in ("z_c0", "_xsrf", "d_c0")):
+            raise LoginError("Complete login cookies are required to write comments")
+        headers["x-xsrftoken"] = cookies["_xsrf"]
+        headers.update(sign_request_headers(prepared.path_url, cookies["d_c0"], body))
+        try:
+            response = self._session.request(
+                method,
+                url,
+                data=body,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
+                allow_redirects=False,
+            )
+        except requests.RequestException as error:
+            raise DataFetchError(
+                "Comment request failed; delivery is unknown. Check comments before retrying"
+            ) from error
+        if response.status_code == 401:
+            raise LoginError("Session expired or not logged in", status_code=401)
+        if response.status_code not in (200, 201, 204):
+            code = self._api_error(response).get("code")
+            suffix = f", code {code}" if code is not None else ""
+            raise DataFetchError(f"Comment request rejected ({response.status_code}{suffix})")
+        if response.status_code == 204:
+            return {"success": True}
+        try:
+            result = response.json()
+        except ValueError as error:
+            raise DataFetchError(
+                "Invalid comment response; delivery is unknown. Check comments before retrying"
+            ) from error
+        if not isinstance(result, dict):
+            raise DataFetchError("Invalid comment response; check comments before retrying")
+        if result.get("error") or result.get("code", 0) != 0 or result.get("success") is False:
+            raise DataFetchError("Server rejected the comment operation")
+        return result
+
+    def create_comment(
+        self,
+        resource_id: str,
+        content: str,
+        resource_type: str = "answer",
+        *,
+        reply_comment_id: str | None = None,
+        as_html: bool = False,
+    ) -> dict:
+        """Submit a root comment or a reply to the exact selected comment ID."""
+        plan = build_comment_request(
+            resource_id, content, resource_type, reply_comment_id, as_html=as_html
+        )
+        result = self._comment_write_once("POST", plan["url"], plan["json"])
+        try:
+            numeric_id(result.get("id"), "Created comment ID")
+        except ValueError as error:
+            raise DataFetchError(
+                "Comment ID missing or invalid; delivery is unknown. Check before retrying"
+            ) from error
+        if result.get("is_delete"):
+            raise DataFetchError("Submitted comment is marked deleted by the server")
+        if plan["reply_comment_id"] is not None:
+            if str(result.get("reply_comment_id")) != plan["reply_comment_id"]:
+                raise DataFetchError(
+                    f"Comment {result['id']} was accepted, but the reply target is unconfirmed. "
+                    "Read the comment before retrying"
+                )
+        elif result.get("reply_comment_id") not in (None, "", "0", 0):
+            raise DataFetchError(
+                f"Comment {result['id']} was accepted as an unexpected reply. Read before retrying"
+            )
+        return result
+
+    def reply_comment(
+        self,
+        resource_id: str,
+        comment_id: str,
+        content: str,
+        resource_type: str = "answer",
+        *,
+        as_html: bool = False,
+    ) -> dict:
+        return self.create_comment(
+            resource_id, content, resource_type, reply_comment_id=comment_id, as_html=as_html
+        )
+
+    def delete_comment(self, comment_id: str) -> bool:
+        comment_id = numeric_id(comment_id, "Comment ID")
+        result = self._comment_write_once(
+            "DELETE", f"{ZHIHU_API_V4}/comment_v5/comment/{comment_id}"
+        )
+        if result.get("success") is not True:
+            raise DataFetchError("Comment deletion was not confirmed by the server")
+        return True
+
+    def like_comment(self, comment_id: str, *, undo: bool = False) -> dict:
+        """Like a root/child comment, or remove the current account's like."""
+        from .comment_requests import build_comment_like_request
+
+        plan = build_comment_like_request(comment_id, undo=undo)
+        result = self._comment_write_once(plan["method"], plan["url"])
+        if result.get("success") is not True:
+            raise DataFetchError("Comment like operation was not confirmed; read before retrying")
+        for key in ("id", "comment_id"):
+            if key in result and str(result[key]) != plan["comment_id"]:
+                raise DataFetchError(
+                    "Comment like response has a mismatched ID; read before retrying"
+                )
+        liked = not undo
+        if "liked" in result and result["liked"] is not liked:
+            raise DataFetchError(
+                "Comment like response has an unexpected state; read before retrying"
+            )
+        return {**result, "comment_id": plan["comment_id"], "liked": liked}
 
     # ===== Vote =====
 
@@ -426,8 +701,7 @@ class ZhihuClient:
 
     # ===== Image Upload =====
 
-    def upload_image(self, file_path: str,
-                     source: str = "article") -> dict:
+    def upload_image(self, file_path: str, source: str = "article") -> dict:
         """Upload an image to Zhihu and return image info.
 
         Handles the full flow: register → OSS upload → poll → return info.
@@ -484,10 +758,15 @@ class ZhihuClient:
 
         return image_info
 
-    def _upload_to_oss(self, obj_key: str, data: bytes,
-                       token: dict) -> None:
+    def _upload_to_oss(self, obj_key: str, data: bytes, token: dict) -> None:
         """Upload image data to Alibaba Cloud OSS."""
-        content_type = "image/jpeg"
+        try:
+            from io import BytesIO
+
+            with Image.open(BytesIO(data)) as image:
+                content_type = Image.MIME.get(image.format, "application/octet-stream")
+        except (OSError, ValueError):
+            raise DataFetchError("Unsupported or invalid image file") from None
         date = email.utils.formatdate(usegmt=True)
         security_token = token["access_token"]
         access_id = token["access_id"]
@@ -499,9 +778,7 @@ class ZhihuClient:
             f"/zhihu-pics/{obj_key}"
         )
         signature = base64.b64encode(
-            hmac.new(
-                access_key.encode(), string_to_sign.encode(), hashlib.sha1
-            ).digest()
+            hmac.new(access_key.encode(), string_to_sign.encode(), hashlib.sha1).digest()
         ).decode()
 
         headers = {
@@ -513,30 +790,29 @@ class ZhihuClient:
         try:
             resp = requests.put(
                 f"{ZHIHU_OSS_UPLOAD_URL}/{obj_key}",
-                data=data, headers=headers, timeout=DEFAULT_TIMEOUT,
+                data=data,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
             )
         except requests.RequestException as e:
             raise DataFetchError(f"OSS upload failed: {e}") from e
         if resp.status_code != 200:
-            raise DataFetchError(
-                f"OSS upload failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise DataFetchError(f"OSS upload failed ({resp.status_code}): {resp.text[:200]}")
 
-    def _poll_image(self, image_id: str, max_attempts: int = 60,
-                    interval: float = 2.0) -> dict:
+    def _poll_image(self, image_id: str, max_attempts: int = 60, interval: float = 2.0) -> dict:
         """Poll image status until processing completes."""
         import time
+
         for _ in range(max_attempts):
             try:
                 resp = self._session.get(
-                    f"{ZHIHU_IMAGE_API}/{image_id}", timeout=DEFAULT_TIMEOUT,
+                    f"{ZHIHU_IMAGE_API}/{image_id}",
+                    timeout=DEFAULT_TIMEOUT,
                 )
             except requests.RequestException as e:
                 raise DataFetchError(f"Image poll failed: {e}") from e
             if resp.status_code != 200:
-                raise DataFetchError(
-                    f"Image poll failed ({resp.status_code}): {resp.text[:200]}"
-                )
+                raise DataFetchError(f"Image poll failed ({resp.status_code}): {resp.text[:200]}")
             data = resp.json()
             if data.get("status") == "success":
                 return {
@@ -574,7 +850,8 @@ class ZhihuClient:
         """Create a content draft and return the content_id."""
         try:
             resp = self._session.post(
-                ZHIHU_CONTENT_DRAFTS_URL, json={"action": action},
+                ZHIHU_CONTENT_DRAFTS_URL,
+                json={"action": action},
                 timeout=DEFAULT_TIMEOUT,
             )
         except requests.RequestException as e:
@@ -582,9 +859,7 @@ class ZhihuClient:
         if resp.status_code == 401:
             raise LoginError("Session expired or not logged in")
         if resp.status_code != 200:
-            raise DataFetchError(
-                f"Create draft failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise DataFetchError(f"Create draft failed ({resp.status_code}): {resp.text[:200]}")
         data = resp.json()
         content_id = data.get("data", {}).get("content_id", "")
         if not content_id:
@@ -596,8 +871,10 @@ class ZhihuClient:
         headers = {"x-requested-with": "fetch"}
         try:
             resp = self._session.post(
-                ZHIHU_CONTENT_PUBLISH_URL, json=payload,
-                headers=headers, timeout=DEFAULT_TIMEOUT,
+                ZHIHU_CONTENT_PUBLISH_URL,
+                json=payload,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
             )
         except requests.RequestException as e:
             raise DataFetchError(f"Publish failed: {e}") from e
@@ -605,13 +882,11 @@ class ZhihuClient:
         if resp.status_code == 401:
             raise LoginError("Session expired or not logged in")
         if resp.status_code not in (200, 201):
-            raise DataFetchError(
-                f"Publish failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise DataFetchError(f"Publish failed ({resp.status_code}): {resp.text[:200]}")
         try:
             data = resp.json()
-        except ValueError:
-            return {}
+        except ValueError as e:
+            raise DataFetchError("Invalid publish response; verify before retrying") from e
         code = data.get("code")
         if code is not None and code != 0:
             msg = data.get("message") or data.get("toast_message") or "Unknown error"
@@ -626,9 +901,13 @@ class ZhihuClient:
 
     # ===== Create Question =====
 
-    def create_question(self, title: str, detail: str = "",
-                        topic_ids: list[str] | None = None,
-                        image_infos: list[dict] | None = None) -> dict:
+    def create_question(
+        self,
+        title: str,
+        detail: str = "",
+        topic_ids: list[str] | None = None,
+        image_infos: list[dict] | None = None,
+    ) -> dict:
         """Create a new question.
 
         Args:
@@ -649,7 +928,7 @@ class ZhihuClient:
                     "topic": {"topics": list(topic_ids) if topic_ids else []},
                     "hybrid": {
                         "html": html,
-                        "textLength": len(detail),
+                        "textLength": len(strip_html(detail)),
                     },
                     "extra_info": {"publisher": "pc"},
                     "questionConfig": {"type": "0"},
@@ -673,18 +952,17 @@ class ZhihuClient:
         if resp.status_code == 401:
             raise LoginError("Session expired or not logged in")
         if resp.status_code not in (200, 201):
-            raise DataFetchError(
-                f"Create question failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise DataFetchError(f"Create question failed ({resp.status_code}): {resp.text[:200]}")
         try:
             return resp.json()
-        except ValueError:
-            return {}
+        except ValueError as e:
+            raise DataFetchError("Invalid publish response; verify before retrying") from e
 
     # ===== Create Pin (想法) =====
 
-    def create_pin(self, title: str, content: str = "",
-                   image_infos: list[dict] | None = None) -> dict:
+    def create_pin(
+        self, title: str, content: str = "", image_infos: list[dict] | None = None
+    ) -> dict:
         """Create a new pin (想法).
 
         Args:
@@ -700,8 +978,8 @@ class ZhihuClient:
 
         # No images: use content/publish API with same payload shape as with-images
         draft_id = self._create_content_draft("pin")
-        body_html = f"<p>{content.strip()}</p>" if content.strip() else ""
-        text_len = len(content.strip())
+        body_html = to_html(content)
+        text_len = len(strip_html(content))
         payload = {
             "action": "pin",
             "data": {
@@ -720,8 +998,7 @@ class ZhihuClient:
         }
         return self._content_publish(payload)
 
-    def _create_pin_with_images(self, title: str, content: str,
-                                image_infos: list[dict]) -> dict:
+    def _create_pin_with_images(self, title: str, content: str, image_infos: list[dict]) -> dict:
         """Create a pin with images via the content/publish API.
         Payload structure aligned with question: title + hybrid (html/content).
         """
@@ -739,7 +1016,7 @@ class ZhihuClient:
             }
             for info in image_infos
         ]
-        html = content + self._build_img_html(image_infos) if content else self._build_img_html(image_infos)
+        html = to_html(content) + self._build_img_html(image_infos)
         payload = {
             "action": "pin",
             "data": {
@@ -750,7 +1027,7 @@ class ZhihuClient:
                 "title": {"title": title},
                 "hybrid": {
                     "html": html,
-                    "textLength": len(title) + len(content),
+                    "textLength": len(strip_html(content)),
                 },
                 "media": {"medias": medias},
             },
@@ -759,9 +1036,13 @@ class ZhihuClient:
 
     # ===== Create Article (专栏文章) =====
 
-    def create_article(self, title: str, content: str,
-                        topic_ids: list[str] | None = None,
-                        image_infos: list[dict] | None = None) -> dict:
+    def create_article(
+        self,
+        title: str,
+        content: str,
+        topic_ids: list[str] | None = None,
+        image_infos: list[dict] | None = None,
+    ) -> dict:
         """Create and publish a new article.
 
         Workflow: create draft → set title/content → publish.
@@ -785,13 +1066,15 @@ class ZhihuClient:
                     "title": {"title": title},
                     "hybrid": {
                         "html": html,
-                        "textLength": len(content),
+                        "textLength": len(strip_html(content)),
                     },
                     "extra_info": {"publisher": "pc"},
                     "draft": {"disabled": 1, "id": draft_id},
                     "commentsPermission": {"comment_permission": "anyone"},
                 },
             }
+            if topic_ids:
+                payload["data"]["topic"] = {"topics": list(topic_ids)}
             return self._content_publish(payload)
 
         base = ZHIHU_ZHUANLAN_API
@@ -799,7 +1082,9 @@ class ZhihuClient:
         # Step 1: create draft
         try:
             resp = self._session.post(
-                f"{base}/articles/drafts", json={}, timeout=DEFAULT_TIMEOUT,
+                f"{base}/articles/drafts",
+                json={},
+                timeout=DEFAULT_TIMEOUT,
             )
         except requests.RequestException as e:
             raise DataFetchError(f"Create article draft failed: {e}") from e
@@ -847,13 +1132,11 @@ class ZhihuClient:
         if resp.status_code == 401:
             raise LoginError("Session expired or not logged in")
         if resp.status_code != 200:
-            raise DataFetchError(
-                f"Publish article failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise DataFetchError(f"Publish article failed ({resp.status_code}): {resp.text[:200]}")
         try:
             return resp.json()
-        except ValueError:
-            return {}
+        except ValueError as e:
+            raise DataFetchError("Invalid publish response; verify before retrying") from e
 
     # ===== Delete Own Content =====
 
@@ -920,8 +1203,7 @@ class ZhihuClient:
 
     # ===== Notifications =====
 
-    def get_notifications(self, limit: int = 10, offset: int = 0,
-                          entry_name: str = "all") -> dict:
+    def get_notifications(self, limit: int = 10, offset: int = 0, entry_name: str = "all") -> dict:
         """Get recent notifications (v2/recent).
 
         Returns dict with ``paging`` (is_end, next, previous) and ``data`` list.

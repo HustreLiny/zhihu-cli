@@ -35,14 +35,8 @@ def test_readonly_blocks_mutations_before_client_creation(flag, command_args):
     get_client.assert_not_called()
 
 
-def test_readonly_allows_read_only_commands(tmp_path, monkeypatch):
+def test_readonly_allows_read_only_commands(tmp_config_dir):
     """The global guard must not block local/read-only commands."""
-    config_dir = tmp_path / ".zhihu-cli"
-    config_dir.mkdir()
-    monkeypatch.setattr("zhihu_cli.config.CONFIG_DIR", config_dir)
-    monkeypatch.setattr("zhihu_cli.config.COOKIE_FILE", config_dir / "cookies.json")
-    monkeypatch.setattr("zhihu_cli.auth.CONFIG_DIR", config_dir)
-    monkeypatch.setattr("zhihu_cli.auth.COOKIE_FILE", config_dir / "cookies.json")
 
     result = CliRunner().invoke(cli, ["--readonly", "status"])
 

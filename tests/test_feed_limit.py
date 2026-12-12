@@ -27,12 +27,13 @@ def test_feed_limit_caps_server_response_before_json_output(saved_cookies):
 
     assert result.exit_code == 0
     assert len(json.loads(result.output)["data"]) == 1
-    client.get_feed.assert_called_once_with(limit=1)
+    client.get_feed.assert_called_once_with(limit=1, page_number=1)
 
 
 def test_feeds_limit_caps_server_response_before_rendering(saved_cookies):
     """The rich feed view must honor --limit when Zhihu returns extra items."""
     client = MagicMock()
+    client.get_article.return_value = {"content": "Article"}
     client.__enter__ = MagicMock(return_value=client)
     client.__exit__ = MagicMock(return_value=False)
     client.get_feed.return_value = {
@@ -51,4 +52,5 @@ def test_feeds_limit_caps_server_response_before_rendering(saved_cookies):
     assert result.exit_code == 0
     assert "item-0" in result.output
     assert "item-1" not in result.output
-    client.get_feed.assert_called_once_with(limit=1)
+    client.get_article.assert_called_once_with("0")
+    client.get_feed.assert_called_once_with(limit=1, page_number=1)

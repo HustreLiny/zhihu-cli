@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import time
-from pathlib import Path
 
 import requests
 
@@ -23,15 +22,15 @@ from .config import (
     CONFIG_DIR,
     COOKIE_FILE,
     DEFAULT_TIMEOUT,
-    get_browser_headers,
     QRCODE_IMAGE_PATH,
     REQUIRED_COOKIES,
     ZHIHU_BASE_URL,
     ZHIHU_LOGIN_URL,
     ZHIHU_OAUTH_CAPTCHA,
     ZHIHU_QRCODE_API,
+    get_browser_headers,
 )
-from .display import console, print_error, print_hint, print_info, print_success, print_warning
+from .display import console, print_hint, print_info
 from .exceptions import LoginError
 
 logger = logging.getLogger(__name__)
@@ -42,7 +41,7 @@ def get_saved_cookie_string() -> str | None:
 
     This helper never triggers browser extraction and has no write side effects.
     """
-    return _load_saved_cookies()
+    return _load_saved_cookies(repair=False)
 
 
 def get_cookie_string() -> str | None:
@@ -55,7 +54,7 @@ def get_cookie_string() -> str | None:
 
 
 def _fetch_missing_cookies(cookie_dict: dict) -> dict:
-    """Request Zhihu homepage to obtain _xsrf and d_c0; return cookie_dict merged with received cookies."""
+    """Fetch missing _xsrf and d_c0 from the Zhihu homepage."""
     if "z_c0" not in cookie_dict:
         return cookie_dict
     session = requests.Session()
@@ -74,23 +73,27 @@ def _fetch_missing_cookies(cookie_dict: dict) -> dict:
     return out
 
 
-def _load_saved_cookies() -> str | None:
-    """Load cookies from saved file. If _xsrf or d_c0 are missing but z_c0 exists, fetch them from Zhihu and save."""
+def _load_saved_cookies(*, repair: bool = True) -> str | None:
+    """Load saved cookies, optionally repairing missing device/CSRF fields."""
     if not COOKIE_FILE.exists():
         return None
 
     try:
         data = json.loads(COOKIE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
         cookies = data.get("cookies", {})
+        if not isinstance(cookies, dict):
+            return None
         if _has_required_cookies(cookies):
             return _dict_to_cookie_str(cookies)
         # Has z_c0 but missing _xsrf or d_c0 — try to fetch from Zhihu
-        if "z_c0" in cookies and (REQUIRED_COOKIES - cookies.keys()):
+        if repair and "z_c0" in cookies and (REQUIRED_COOKIES - cookies.keys()):
             merged = _fetch_missing_cookies(cookies)
             if _has_required_cookies(merged):
                 save_cookies(_dict_to_cookie_str(merged))
                 return _dict_to_cookie_str(merged)
-    except (json.JSONDecodeError, KeyError) as e:
+    except (OSError, json.JSONDecodeError, KeyError) as e:
         logger.warning("Failed to load saved cookies: %s", e)
 
     return None
@@ -188,8 +191,7 @@ def _qrcode_login_api() -> str:
     # 6. Poll scan_info until login success (官方: .../qrcode/{token}/scan_info)
     # 403 PERMISSION_ERROR 常见原因：Cookie 不完整、缺少 x-xsrftoken、或请求头被拒（需与浏览器一致）
     scan_url = f"{ZHIHU_QRCODE_API}/{token}/scan_info"
-    deadline = time.time() + 120  # 2 min
-    # 2 秒一次：过于频繁（如 0.15s）会被知乎风控判定为异常流量
+    deadline = time.monotonic() + 120
     poll_interval = 2.0
     # 轮询前确保有 _xsrf（与 x-xsrftoken 头一致），缺则补一次登录页
     if not session.cookies.get("_xsrf"):
@@ -206,7 +208,8 @@ def _qrcode_login_api() -> str:
     session.headers["sec-fetch-site"] = "same-origin"
     session.headers["x-requested-with"] = "fetch"
     session.headers["x-zse-93"] = "101_3_3.0"
-    while time.time() < deadline:
+    last_error = None
+    while time.monotonic() < deadline:
         time.sleep(poll_interval)
         _set_xsrf_header(session)
         try:
@@ -217,11 +220,28 @@ def _qrcode_login_api() -> str:
                     info = resp.json()
                 except ValueError:
                     pass
+            if resp.status_code in (401, 403):
+                error = info.get("error") if isinstance(info, dict) else None
+                if resp.status_code == 403 and (
+                    (isinstance(error, dict) and str(error.get("code")) == "40352")
+                    or "/account/unhuman" in resp.text
+                ):
+                    raise LoginError(
+                        "知乎要求人机验证（40352）。请在浏览器登录后用 "
+                        "`zhihu login --cookie` 导入 Cookie。",
+                        status_code=403,
+                    )
+                raise LoginError(
+                    f"QR login polling rejected ({resp.status_code}). "
+                    "Check authentication or use manual Cookie login.",
+                    status_code=resp.status_code,
+                )
             # 轮询 scan_info 官方约定：
             # - status: 0 → 未扫码，继续轮询
             # - status: 1 → 已扫码、未点确认，继续轮询
             # - 返回 access_token / user_id → 用户已点确认，登录成功
             if resp.status_code in (200, 201):
+                _apply_cookies_from_scan_info(session, info, resp)
                 api_status = info.get("status")
                 if api_status is not None and api_status == 0:
                     # 未扫码
@@ -248,22 +268,10 @@ def _qrcode_login_api() -> str:
                         break
                 if session.cookies.get("z_c0"):
                     break
-                _apply_cookies_from_scan_info(session, info, resp)
-                if session.cookies.get("z_c0"):
-                    break
-            # 风控拦截（40352）不是临时网络错误，继续轮询只会加重风控，直接报错
-            error = info.get("error") if isinstance(info, dict) else None
-            if resp.status_code == 403 and (
-                (isinstance(error, dict) and error.get("code") == 40352)
-                or "/account/unhuman" in resp.text
-            ):
-                raise LoginError(
-                    "知乎风控拦截（40352）：当前网络的匿名请求被要求人机验证，"
-                    "扫码轮询无法完成。请在浏览器登录后使用 "
-                    "`zhihu login --cookie` 导入 Cookie。"
-                )
             resp.raise_for_status()
-        except requests.RequestException:
+        except requests.RequestException as e:
+            last_error = e
+            poll_interval = min(poll_interval * 2, 5.0)
             continue
 
     # 7. 确认会话中已有 z_c0（scan_info 成功时由服务端 Set-Cookie）
@@ -277,7 +285,9 @@ def _qrcode_login_api() -> str:
     # 8. Collect cookies from session
     cookie_dict = dict(session.cookies)
 
-    if not REQUIRED_COOKIES.issubset(cookie_dict.keys()):
+    if not _has_required_cookies(cookie_dict):
+        if last_error is not None:
+            raise LoginError("QR login timed out after polling request failures") from last_error
         raise LoginError("二维码登录超时或未完成确认（未获取到 z_c0）")
 
     cookie_str = _dict_to_cookie_str(cookie_dict)
@@ -323,7 +333,9 @@ def _save_qrcode_image(qr_text: str) -> None:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         img = qrcode.make(qr_text)
         img.save(QRCODE_IMAGE_PATH)
-        print_hint(f"二维码已保存至: [bold]{QRCODE_IMAGE_PATH}[/bold]（AI Agent 可读取并发送给用户扫码）")
+        print_hint(
+            f"二维码已保存至: [bold]{QRCODE_IMAGE_PATH}[/bold]（AI Agent 可读取并发送给用户扫码）"
+        )
     except Exception as e:
         logger.debug("Failed to save QR code image: %s", e)
 
@@ -352,9 +364,7 @@ def save_cookies(cookie_str: str):
     cookies = cookie_str_to_dict(cookie_str)
     data = {"cookies": cookies}
 
-    COOKIE_FILE.write_text(
-        json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    COOKIE_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     try:
         COOKIE_FILE.chmod(0o600)
     except OSError:
@@ -374,7 +384,9 @@ def clear_cookies():
 
 
 def _has_required_cookies(cookies: dict) -> bool:
-    return REQUIRED_COOKIES.issubset(cookies.keys())
+    return all(
+        isinstance(cookies.get(key), str) and cookies[key].strip() for key in REQUIRED_COOKIES
+    )
 
 
 def _dict_to_cookie_str(cookies: dict) -> str:
