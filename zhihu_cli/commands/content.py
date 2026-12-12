@@ -62,22 +62,13 @@ def search(query: str, search_type: str, limit: int, answers: int, as_json: bool
             click.echo(json.dumps(results, indent=2, ensure_ascii=False))
             return
 
-        # 跳过知乎插入的推广/AI 卡片（如 ai_zhida），它们没有标题和 ID
-        data = [
-            item for item in data
-            if isinstance(item.get("object"), dict)
-            and any(
-                item["object"].get(key)
-                for key in ("title", "name", "id")
-            )
-        ]
-
-        if not data:
-            print_info(f'No results for "{query}"')
-            return
-
-        for idx, item in enumerate(data, 1):
+        idx = 0
+        for item in data:
             obj = item.get("object", item)
+            # Skip blank cards in both flat and nested search results.
+            if not isinstance(obj, dict) or not any(obj.get(k) for k in ("title", "name", "id")):
+                continue
+            idx += 1
             item_type = item.get("type", obj.get("type", "—"))
             item_id = str(obj.get("id", "—"))
             title = strip_html(obj.get("title", obj.get("name", "—")))
@@ -114,6 +105,9 @@ def search(query: str, search_type: str, limit: int, answers: int, as_json: bool
                             f"    [dim]{a_author}:[/dim] {a_content}  [dim]{a_upvotes} upvotes[/dim]"
                         )
 
+        if not idx:
+            print_info(f'No results for "{query}"')
+            return
         console.print()
 
 

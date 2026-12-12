@@ -149,6 +149,20 @@ class TestSearchCommand:
             assert result.exit_code == 0
             assert "Python" in result.output
 
+    def test_search_keeps_flat_and_nested_results_but_skips_empty_cards(self, runner, saved_cookies):
+        data = [
+            {"type": "ai_zhida", "object": {}},
+            {"type": "topic", "id": "123", "name": "Flat topic"},
+            {"type": "topic", "object": {"id": "456", "name": "Nested topic"}},
+        ]
+        mc = _make_mock_client(search={"data": data})
+        with patch(_CLIENT_PATCH, return_value=mc):
+            result = runner.invoke(cli, ["search", "example", "--type", "topic"])
+        assert result.exit_code == 0
+        assert "Flat topic" in result.output
+        assert "Nested topic" in result.output
+        assert "ID: —" not in result.output
+
     def test_search_json(self, runner, saved_cookies, mock_search_result):
         mc = _make_mock_client(search=mock_search_result)
         with patch(_CLIENT_PATCH, return_value=mc):
@@ -327,6 +341,7 @@ class TestAskCommand:
             result = runner.invoke(cli, ["ask", "What is Python?"])
             assert result.exit_code == 0
             assert "123456" in result.output
+            assert mc.create_question.call_args.kwargs["title"] == "What is Python?"
 
     def test_ask_with_detail_and_topics(self, runner, saved_cookies):
         mc = _make_mock_client(create_question={"id": 789})
@@ -336,6 +351,7 @@ class TestAskCommand:
             )
             assert result.exit_code == 0
             assert "789" in result.output
+            assert mc.create_question.call_args.kwargs["title"] == "Title？"
 
     def test_ask_no_id_returned(self, runner, saved_cookies):
         mc = _make_mock_client(create_question={})
