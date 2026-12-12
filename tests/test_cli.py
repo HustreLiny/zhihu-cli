@@ -124,6 +124,14 @@ class TestWhoamiCommand:
             assert result.exit_code == 0
             assert "TestUser" in result.output
 
+    @pytest.mark.parametrize("gender, label", [(0, "Female"), (1, "Male"), (-1, "—"), (None, "—")])
+    def test_whoami_gender(self, runner, saved_cookies, gender, label):
+        mc = _make_mock_client(get_self_info={"gender": gender})
+        with patch(_CLIENT_PATCH, return_value=mc):
+            result = runner.invoke(cli, ["whoami"])
+        assert result.exit_code == 0
+        assert label in next(line for line in result.output.splitlines() if "Gender" in line)
+
     def test_whoami_json(self, runner, saved_cookies, mock_user_info):
         mc = _make_mock_client(get_self_info=mock_user_info)
         with patch(_CLIENT_PATCH, return_value=mc):
@@ -132,6 +140,7 @@ class TestWhoamiCommand:
             data = json.loads(result.output)
             assert data["name"] == "TestUser"
             assert data["answer_count"] == 42
+            assert data["gender"] == mock_user_info["gender"]
 
 
 # ── Content commands ───────────────────────────────────────────────────────────

@@ -169,7 +169,7 @@ def whoami(as_json: bool):
             if description:
                 table.add_row("Bio", description[:80])
 
-            gender_label = {0: "Male", 1: "Female", -1: "—"}.get(gender, str(gender))
+            gender_label = {0: "Female", 1: "Male"}.get(gender, "—")
             table.add_row("Gender", gender_label)
 
             table.add_row("Answers", format_count(info.get("answer_count", 0)))
