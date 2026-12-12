@@ -75,6 +75,41 @@ class TestClientGet:
         assert headers["x-zse-93"] == "101_3_3.0"
         assert headers["x-zse-96"].startswith("2.0_")
 
+    @pytest.mark.parametrize("method", ["get_question", "get_topic", "get_topic_hot_questions"])
+    def test_known_endpoints_sign_on_first_request(self, client, method):
+        with patch.object(client._session, "get", return_value=_make_response()) as get:
+            getattr(client, method)("123")
+        get.assert_called_once()
+        url = get.call_args.args[0]
+        kwargs = get.call_args.kwargs
+        assert kwargs["headers"] == client._signature_headers(url, kwargs["params"])
+
+    @pytest.mark.parametrize("code", [10003, "10003", 40362])
+    def test_signed_rejection_is_reported_once(self, client, code):
+        response = _make_response(403, {"error": {"code": code}})
+        with patch.object(client._session, "get", return_value=response) as get:
+            with pytest.raises(DataFetchError, match=str(code)):
+                client.get_topic("123")
+        get.assert_called_once()
+
+    def test_retry_stops_at_access_restriction(self, client):
+        responses = [
+            _make_response(403, {"error": {"message": "请求参数异常"}}),
+            _make_response(403, {"error": {"code": 40362}}),
+        ]
+        with patch.object(client._session, "get", side_effect=responses) as get:
+            with pytest.raises(DataFetchError, match="40362"):
+                client.get_question_answers("123")
+        assert get.call_count == 2
+        assert get.call_args_list[0].kwargs["headers"] is None
+
+    @pytest.mark.parametrize("data", [[], {"error": None}, {"error": "forbidden"}])
+    def test_unrecognized_403_is_not_retried(self, client, data):
+        with patch.object(client._session, "get", return_value=_make_response(403, data)) as get:
+            with pytest.raises(LoginError, match="403"):
+                client.get_topic("123")
+        get.assert_called_once()
+
     def test_500_raises_data_fetch_error(self, client):
         with patch.object(
             client._session, "get",

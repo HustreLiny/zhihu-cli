@@ -9,6 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from zhihu_cli.cli import cli
+from zhihu_cli.exceptions import DataFetchError
 
 # Patch target — ZhihuClient is lazy-imported inside function bodies via
 # ``from ..client import ZhihuClient``, so we patch the *source* module.
@@ -272,6 +273,36 @@ class TestQuestionCommand:
             result = runner.invoke(cli, ["question", "12345"])
             assert result.exit_code == 0
             assert "Test Question Title" in result.output
+
+
+class TestTopicCommand:
+    def test_hot_questions_deduplicate_direct_and_nested_results(self, runner, saved_cookies):
+        question = {"id": "42", "title": "Question A", "answer_count": 5}
+        data = [question, {"target": {"type": "answer", "question": question}}]
+        mc = _make_mock_client(get_topic={"name": "Topic"}, get_topic_hot_questions={"data": data})
+        with patch(_CLIENT_PATCH, return_value=mc):
+            result = runner.invoke(cli, ["topic", "123"])
+        assert result.exit_code == 0
+        assert result.output.count("Question A") == 1
+
+    def test_incomplete_topic_reports_restriction(self, runner, saved_cookies):
+        mc = _make_mock_client(get_topic={"name": "Example topic"})
+        mc.get_topic_hot_questions.side_effect = DataFetchError("Restricted (40362)")
+        with patch(_CLIENT_PATCH, return_value=mc):
+            result = runner.invoke(cli, ["topic", "123"])
+        assert result.exit_code == 0
+        assert "Example topic" in result.output
+        assert "hot questions unavailable" in result.output
+        assert "40362" in result.output
+
+    def test_json_only_fetches_topic_details(self, runner, saved_cookies):
+        topic = {"name": "Example topic", "id": "123"}
+        mc = _make_mock_client(get_topic=topic)
+        with patch(_CLIENT_PATCH, return_value=mc):
+            result = runner.invoke(cli, ["topic", "123", "--json"])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == topic
+        mc.get_topic_hot_questions.assert_not_called()
 
 
 class TestAnswerCommand:

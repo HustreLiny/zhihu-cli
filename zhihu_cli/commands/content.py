@@ -475,8 +475,9 @@ def topic(topic_id: int, as_json: bool):
         try:
             hot_q = client.get_topic_hot_questions(topic_id, limit=10)
             q_data = hot_q.get("data", [])
-        except Exception:
-            q_data = []
+        except (DataFetchError, LoginError) as exc:
+            click.echo(f"Warning: hot questions unavailable: {exc}", err=True)
+            return
 
         if q_data:
             table = make_table(" Hot Questions ")

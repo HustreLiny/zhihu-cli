@@ -64,17 +64,10 @@ class ZhihuClient:
         self._session.close()
         logger.info("Session closed.")
 
-    def _get(self, url: str, params: dict | None = None) -> Any:
-        """Make a GET request and return JSON response."""
-        try:
-            resp = self._session.get(url, params=params, timeout=DEFAULT_TIMEOUT)
-        except requests.RequestException as e:
-            raise DataFetchError(f"Request failed: {e}") from e
-
-        # Some endpoints (question/topic detail, topic feeds) require the
-        # x-zse-96 signature and answer with 403 code 10003 without it.
-        if resp.status_code == 403 and self._needs_signature(resp):
-            headers = self._signature_headers(url, params)
+    def _get(self, url: str, params: dict | None = None, *, signed: bool = False) -> Any:
+        """Sign known endpoints up front. Other reads can request signing once."""
+        while True:
+            headers = self._signature_headers(url, params) if signed else None
             try:
                 resp = self._session.get(
                     url, params=params, headers=headers, timeout=DEFAULT_TIMEOUT,
@@ -82,10 +75,25 @@ class ZhihuClient:
             except requests.RequestException as e:
                 raise DataFetchError(f"Request failed: {e}") from e
 
+            if resp.status_code != 403:
+                break
+            code = self._forbidden_code(resp)
+            if code == "10003" and not signed:
+                signed = True
+                continue
+            if code == "10003":
+                raise DataFetchError(
+                    "Zhihu rejected the signed request (403, code 10003). "
+                    "Check for a CLI update."
+                )
+            if code == "40362":
+                raise DataFetchError(
+                    "Zhihu temporarily restricted access (403, code 40362). Try again later."
+                )
+            raise LoginError("Access denied (HTTP 403)")
+
         if resp.status_code == 401:
             raise LoginError("Session expired or not logged in")
-        if resp.status_code == 403:
-            raise LoginError("Access denied — check login status")
         if resp.status_code != 200:
             raise DataFetchError(
                 f"API request failed with status {resp.status_code}: {resp.text[:200]}"
@@ -97,16 +105,20 @@ class ZhihuClient:
             raise DataFetchError(f"Invalid JSON response: {e}") from e
 
     @staticmethod
-    def _needs_signature(resp: requests.Response) -> bool:
-        """Return True if Zhihu rejected the request for a missing signature."""
+    def _forbidden_code(resp: requests.Response) -> str | None:
+        """Recognize API errors without treating every 403 as an expired session."""
         try:
-            error = resp.json().get("error", {})
+            payload = resp.json()
         except ValueError:
-            return False
-        return (
-            error.get("code") == 10003
-            or "请求参数异常" in str(error.get("message", ""))
-        )
+            return None
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if not isinstance(error, dict):
+            return None
+        if error.get("code") is not None:
+            return str(error["code"])
+        if "请求参数异常" in str(error.get("message", "")):
+            return "10003"
+        return None
 
     def _signature_headers(
         self, url: str, params: dict | None = None
@@ -183,7 +195,7 @@ class ZhihuClient:
                 "updated_time,detail,topics"
             ),
         }
-        return self._get(url, params=params)
+        return self._get(url, params=params, signed=True)
 
     # ===== Question Answers =====
 
@@ -337,14 +349,14 @@ class ZhihuClient:
     def get_topic(self, topic_id: str) -> dict:
         """Get topic detail."""
         url = f"{ZHIHU_API_V4}/topics/{topic_id}"
-        return self._get(url)
+        return self._get(url, signed=True)
 
     def get_topic_hot_questions(self, topic_id: str,
                                 offset: int = 0, limit: int = 10) -> dict:
         """Get hot questions under a topic."""
         url = f"{ZHIHU_API_V4}/topics/{topic_id}/feeds/essence"
         params = {"offset": offset, "limit": limit}
-        return self._get(url, params=params)
+        return self._get(url, params=params, signed=True)
 
     # ===== Comments =====
 
