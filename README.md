@@ -29,7 +29,11 @@ zhihu logout
 
 ### AI Agent Skill
 
-Agent 可使用仓库中的 [技能说明](skill/SKILL.md)。从 ClawHub 安装已发布的技能可使用 `clawhub install pyzhihu-cli`。Agent 可通过用户指定并已授权的渠道将登录二维码交给用户扫码。
+使用当前源码配套的 [知乎 Skill](skill/SKILL.md) 时，复制完整的 `skill/` 目录，或将 [pyzhihu-cli.zip](skill/pyzhihu-cli.zip) 解压到技能目录下的 `zhihu-cli/`。保留 `references/` 和 `scripts/`。从 ClawHub 安装已发布的版本可用 `clawhub install pyzhihu-cli`。
+
+Skill 默认用本项目的 `zhihu` 搜索社区、读取全文、追踪楼中楼和处理账号互动。首次使用请检查 `zhihu --help` 中的 `--readonly` 和任务所需命令，多版本共存时参见[环境选择](skill/references/setup.md)。[写入指南](skill/references/actions.md)区分拟文、预览与执行。
+
+已安装知乎官方 `zhihu-cli` 时，Agent 可按需补充全网检索、知乎直答、选题推荐、回答摘要、创作统计、知识库及 API 额度查询。例如先用官方推荐选题，再用 `zhihu` 读同题回答和评论，最后拟稿。两端独立登录，普通社区任务只需本项目。详见[官方能力指南](skill/references/official.md)和[调研指南](skill/references/research.md)。
 
 ## 命令一览
 
