@@ -7,6 +7,7 @@ import sys
 from contextlib import contextmanager
 
 import click
+from rich.markup import escape
 
 from ..auth import cookie_str_to_dict, get_cookie_string
 from ..display import (
@@ -17,8 +18,10 @@ from ..display import (
     print_error,
     print_hint,
     print_info,
+    print_warning,
     strip_html,
 )
+from ..exceptions import DataFetchError, LoginError
 
 
 @contextmanager
@@ -38,6 +41,30 @@ def _limit_feed_data(results: dict, limit: int) -> list:
     """Honor the CLI limit when the recommendation endpoint returns a full batch."""
     data = results.get("data") or []
     return data[: max(limit, 0)]
+
+
+def _feed_text(value: object) -> str:
+    """Read HTML or the ordered text and media blocks used by pins."""
+    if isinstance(value, str):
+        return strip_html(value)
+    if isinstance(value, list):
+        return "\n".join(filter(None, map(_feed_text, value)))
+    if isinstance(value, dict):
+        if value.get("type") in ("image", "video"):
+            return "（图片）" if value["type"] == "image" else "（视频）"
+        return _feed_text(value.get("content") or value.get("text") or value.get("html"))
+    return ""
+
+
+def _feed_summary(target: dict) -> tuple[str, str, str, str]:
+    title = (
+        _feed_text(target.get("title"))
+        or _feed_text((target.get("question") or {}).get("title"))
+        or _feed_text(target.get("excerpt"))
+        or "—"
+    )
+    author = (target.get("author") or {}).get("name") or "—"
+    return target.get("type") or "—", str(target.get("id", "—")), title, author
 
 
 @click.command()
@@ -347,16 +374,8 @@ def feed(limit: int, as_json: bool):
         table.add_column("Author", width=14)
 
         for item in data:
-            target = item.get("target", {})
-            item_type = target.get("type", "—")
-            item_id = str(target.get("id", "—"))
-            title = strip_html(
-                target.get("title", "")
-                or target.get("question", {}).get("title", "")
-                or strip_html(target.get("excerpt", "—"))
-            )
-            author = target.get("author", {}).get("name", "—")
-            table.add_row(item_id, item_type, title, author)
+            item_type, item_id, title, author = _feed_summary(item.get("target") or {})
+            table.add_row(item_id, item_type, escape(title), escape(author))
 
         console.print()
         console.print(table)
@@ -381,33 +400,24 @@ def feeds(limit: int, comment_limit: int):
             return
 
         for idx, item in enumerate(data, 1):
-            target = item.get("target", {})
-            item_type = target.get("type", "—")
-            item_id = str(target.get("id", "—"))
-            title = strip_html(
-                target.get("title", "")
-                or target.get("question", {}).get("title", "")
-                or strip_html(target.get("excerpt", "—"))
-            )
-            author = target.get("author", {}).get("name", "—")
+            target = item.get("target") or {}
+            item_type, item_id, title, author = _feed_summary(target)
 
             console.print()
-            console.print(
-                f"[title]  {idx}. [{item_type}] {title}  [/title]"
-            )
-            console.print(f"  [dim]ID: {item_id}  Author: {author}[/dim]")
+            console.print(f"  {idx}. [{item_type}] {title}", style="title", markup=False)
+            console.print(f"  ID: {item_id}  Author: {author}", style="dim", markup=False)
 
+            body = target.get("content")
             if item_type == "answer":
                 try:
                     ans = client.get_answer(item_id)
-                    content = strip_html(ans.get("content", ""))
-                except Exception:
-                    content = strip_html(target.get("excerpt", ""))
-            else:
-                content = strip_html(target.get("content", target.get("excerpt", "")))
+                    body = ans.get("content") or body
+                except (DataFetchError, LoginError) as exc:
+                    print_warning(f"Failed to fetch answer: {escape(str(exc))}")
 
-            if content:
-                console.print(f"  {content}")
+            content = _feed_text(body) or _feed_text(target.get("excerpt"))
+            if content and content != title:
+                console.print(f"  {content}", markup=False)
 
             if comment_limit > 0 and item_type == "answer":
                 try:
@@ -418,7 +428,7 @@ def feeds(limit: int, comment_limit: int):
 
                 if c_data:
                     for i, c in enumerate(c_data, 1):
-                        c_content = strip_html(c.get("content", ""))
+                        c_content = escape(_feed_text(c.get("content")))
                         c_likes = format_count(c.get("vote_count", 0))
                         console.print(
                             f"    [dim]{i}.[/dim] {c_content}  [dim]{c_likes} likes[/dim]"

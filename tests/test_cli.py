@@ -211,6 +211,53 @@ class TestHotCommand:
             assert "data" in data
 
 
+class TestFeedContent:
+    def test_mixed_blocks_do_not_interrupt_later_items(self, runner, saved_cookies):
+        pin = {
+            "type": "pin",
+            "content": [
+                {"type": "text", "content": "<p>First &amp; second</p>"},
+                {"type": "image", "url": "private-image-url"},
+                None,
+                {"type": "unknown"},
+                {"text": "[/bold] literal"},
+            ],
+        }
+        article = {"type": "article", "content": None, "excerpt": [{"text": "Last item"}]}
+        feed = {"data": [{"target": pin}, {"target": article}]}
+        mc = _make_mock_client(get_feed=feed)
+        with patch(_CLIENT_PATCH, return_value=mc):
+            result = runner.invoke(cli, ["feeds"])
+        assert result.exit_code == 0
+        text = result.output
+        assert text.index("First & second") < text.index("（图片）") < text.index("[/bold] literal")
+        assert text.index("[/bold] literal") < text.index("Last item")
+        assert "private-image-url" not in text
+
+    def test_feed_preserves_structured_json(self, runner, saved_cookies):
+        target = {"type": "pin", "excerpt": [{"content": "<b>Snippet</b>"}], "author": None}
+        feed = {"data": [{"target": target}]}
+        mc = _make_mock_client(get_feed=feed)
+        with patch(_CLIENT_PATCH, return_value=mc):
+            table = runner.invoke(cli, ["feed"])
+            raw = runner.invoke(cli, ["feed", "--json"])
+        assert table.exit_code == raw.exit_code == 0
+        assert "Snippet" in table.output
+        assert json.loads(raw.output) == feed
+
+    def test_answer_and_comments_with_blocks(self, runner, saved_cookies):
+        mc = _make_mock_client(
+            get_feed={"data": [{"target": {"type": "answer", "id": "123"}}]},
+            get_answer={"content": ["<p>Full answer</p>"]},
+            get_answer_comments={"data": [{"content": [{"text": "Comment"}]}]},
+        )
+        with patch(_CLIENT_PATCH, return_value=mc):
+            result = runner.invoke(cli, ["feeds"])
+        assert result.exit_code == 0
+        assert "Full answer" in result.output
+        assert "Comment" in result.output
+
+
 class TestQuestionCommand:
     def test_question_displays(self, runner, saved_cookies):
         q_data = {
